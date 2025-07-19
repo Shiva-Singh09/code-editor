@@ -1,19 +1,36 @@
 import Swal from "sweetalert2";
 
-// SweetAlert2 async wrappers
-export async function askFileName(prompt = "Enter file name:", defaultValue = "") {
-  const { value } = await Swal.fire({
-    title: prompt,
+// Ask for a file name using SweetAlert
+export const askFileName = async (title = "Enter file name", defaultValue = "") => {
+  const { value: fileName, isConfirmed } = await Swal.fire({
+    title,
     input: "text",
-    inputLabel: "File name",
-    inputPlaceholder: "Enter your file name here",
     inputValue: defaultValue,
+    inputPlaceholder: "example: hello.js",
     showCancelButton: true,
-    inputValidator: (value) => (!value ? "File name is required!" : null),
+    confirmButtonText: "Save",
+    cancelButtonText: "Cancel",
+    inputValidator: (value) => {
+      if (!value.trim()) return "File name cannot be empty!";
+    },
   });
-  return value;
+
+  return isConfirmed ? fileName.trim() : null;
+};
+
+// Detect language based on file extension
+export function detectLanguageFromFileName(name) {
+  const ext = name.split(".").pop().toLowerCase();
+  switch (ext) {
+    case "c": return "c";
+    case "py": return "python";
+    case "java": return "java";
+    case "js": return "javascript";
+    default: return "plaintext";
+  }
 }
 
+// Ask for overwrite confirmation
 export async function confirmOverwrite(fileName) {
   const { isConfirmed } = await Swal.fire({
     title: `File "${fileName}" already exists.`,
@@ -26,9 +43,11 @@ export async function confirmOverwrite(fileName) {
   return isConfirmed;
 }
 
+// Ask for delete confirmation
 export async function confirmDelete(fileName) {
   const { isConfirmed } = await Swal.fire({
     title: `Delete "${fileName}"?`,
+    text: "This action cannot be undone.",
     icon: "warning",
     showCancelButton: true,
     confirmButtonText: "Delete",
@@ -37,6 +56,7 @@ export async function confirmDelete(fileName) {
   return isConfirmed;
 }
 
+// Show information alert
 export async function showInfo(title, text) {
   await Swal.fire({
     icon: "info",
@@ -45,7 +65,8 @@ export async function showInfo(title, text) {
   });
 }
 
-export async function showError(title, text) {
+// Show error alert
+export async function showError(title, text = "") {
   await Swal.fire({
     icon: "error",
     title,
@@ -53,34 +74,36 @@ export async function showError(title, text) {
   });
 }
 
+// Show success toast for save
 export function showSaveMessage() {
   Swal.fire({
     position: "top-end",
     icon: "success",
-    title: "File saved",
+    title: "File saved successfully",
     showConfirmButton: false,
     timer: 1500,
     toast: true,
   });
 }
 
-// File storage helpers
+// Local storage key
 const FILE_STORAGE_KEY = "codecraft_files";
 
+// Get files from localStorage
 export function getFiles() {
-  return JSON.parse(localStorage.getItem(FILE_STORAGE_KEY)) || {};
+  if (typeof window === "undefined") return {};
+  try {
+    const stored = localStorage.getItem(FILE_STORAGE_KEY);
+    return stored ? JSON.parse(stored) : {};
+  } catch (e) {
+    console.error("Error parsing saved files:", e);
+    return {};
+  }
 }
 
+// Save files to localStorage
 export function saveFiles(files) {
-  localStorage.setItem(FILE_STORAGE_KEY, JSON.stringify(files));
-}
-
-export function detectLanguageFromFileName(name) {
-  const ext = name.split(".").pop().toLowerCase();
-  if (ext === "c") return "c";
-  if (ext === "py") return "python";
-  if (ext === "java") return "java";
-  if (ext === "html" || ext === "htm") return "html";
-  if (ext === "js") return "javascript";
-  return "plaintext";
+  if (typeof window !== "undefined") {
+    localStorage.setItem(FILE_STORAGE_KEY, JSON.stringify(files));
+  }
 }

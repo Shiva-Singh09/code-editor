@@ -1,256 +1,266 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useContext } from "react";
+import React, { useState, useEffect, useContext, useCallback } from "react";
 import MonacoEditor from "@monaco-editor/react";
+import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import Swal from "sweetalert2";
+
 import {
   askFileName,
-  confirmOverwrite,
-  confirmDelete,
   showInfo,
   showError,
-  getFiles,
-  saveFiles,
   detectLanguageFromFileName,
 } from "./script";
 
-import { EditorContext } from "./layout"; // 🔁 use your layout.js context
+import { EditorContext } from "./EditorLayout";
 
 export default function Page() {
   const {
     language,
     setLanguage,
     editorTheme,
-    toggleTheme,
-    createNewFile,
-    showSaveMessage,
+    files,
+    setFiles,
+    currentFile,
+    setCurrentFile,
+    saveCurrentFile, // from context
+    setEditorRef,
   } = useContext(EditorContext);
 
-  const [files, setFiles] = useState(() => getFiles());
-  const [currentFile, setCurrentFile] = useState(null);
-  const [code, setCode] = useState("// Start coding...");
+  const [code, setCode] = useState("");
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
-  const editorRef = useRef(null);
 
+  // Update code and language when currentFile or files change
   useEffect(() => {
     if (!currentFile) {
-      setCode("// Start coding...");
+      setCode("");
       setLanguage("javascript");
+      setOutput("");
+      setInput("");
       return;
     }
-    const fileCode = files[currentFile] || "// Start coding...";
-    setCode(fileCode);
+
+    const fileContent = files[currentFile] ?? "";
+    setCode(fileContent);
     setLanguage(detectLanguageFromFileName(currentFile));
-  }, [currentFile]);
+    setOutput("");
+    setInput("");
+  }, [currentFile, files, setLanguage]);
 
-  const onCodeChange = (newCode) => setCode(newCode);
+  // On code change update code state and update files state immutably
+  const onCodeChange = (newCode) => {
+    setCode(newCode);
 
+    if (currentFile) {
+      setFiles((prevFiles) => ({
+        ...prevFiles,
+        [currentFile]: newCode,
+      }));
+    }
+  };
+
+  // Setup Monaco editor and register Ctrl+S to save file
   const handleEditorDidMount = (editor) => {
-    editorRef.current = editor;
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
-      await saveCurrentFile();
-    });
-  };
+    setEditorRef(editor);
 
-  const saveCurrentFile = async () => {
-    if (!currentFile) {
-      if (Object.keys(files).length >= 5) {
-        await showInfo("Limit Reached!", "Login to create more than 5 files.");
-        return;
+    editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
+      async () => {
+        await saveCurrentFile();
       }
+    );
+  };
 
-      const name = await askFileName("Enter file name to save:");
-      if (!name) return;
-
-      if (files[name]) {
-        const overwrite = await confirmOverwrite(name);
-        if (!overwrite) return;
+  // Register global Ctrl+S / Cmd+S shortcut (works even outside editor)
+  useEffect(() => {
+    const handleGlobalSave = async (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+        e.preventDefault();
+        await saveCurrentFile();
       }
+    };
 
-      const newFiles = { ...files, [name]: code };
-      setFiles(newFiles);
-      saveFiles(newFiles);
-      setCurrentFile(name);
-      showSaveMessage();
-      return;
-    }
+    window.addEventListener("keydown", handleGlobalSave);
+    return () => window.removeEventListener("keydown", handleGlobalSave);
+  }, [saveCurrentFile]);
 
-    const newFiles = { ...files, [currentFile]: code };
-    setFiles(newFiles);
-    saveFiles(newFiles);
-    showSaveMessage();
-  };
-
-  const loadFile = (name) => {
-    if (!files[name]) return;
-    setCurrentFile(name);
-  };
-
-  const renameFile = async (oldName) => {
-    const newName = await askFileName("Rename file", oldName);
-    if (!newName || newName === oldName) return;
-    if (files[newName]) {
-      await showError("Oops...", "File with that name already exists!");
-      return;
-    }
-    const newFiles = { ...files };
-    newFiles[newName] = newFiles[oldName];
-    delete newFiles[oldName];
-    setFiles(newFiles);
-    saveFiles(newFiles);
-    if (currentFile === oldName) setCurrentFile(newName);
-  };
-
-  const deleteFile = async (name) => {
-    if (!files[name]) return;
-    const confirmed = await confirmDelete(name);
-    if (!confirmed) return;
-    const newFiles = { ...files };
-    delete newFiles[name];
-    setFiles(newFiles);
-    saveFiles(newFiles);
-    if (currentFile === name) {
-      setCurrentFile(null);
-      setCode("// Start coding...");
-    }
-  };
-
-  const downloadFile = (name) => {
-    if (!files[name]) return;
-    const content = files[name];
-    const blob = new Blob([content], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const collectInputsAndRun = async () => {
-    if (!editorRef.current) return;
-
-    const codeValue = editorRef.current.getValue();
-    const lines = codeValue.split("\n");
-    const inputPrompts = lines
-      .map((line) => {
-        const m = line.match(/\/\/\s*input\s*:\s*(.+)/i);
-        return m ? m[1].trim() : null;
-      })
-      .filter(Boolean);
-
-    let collectedInputs = [];
-
-    for (let i = 0; i < inputPrompts.length; i++) {
-      const { value: inputValue, isDismissed } = await Swal.fire({
-        title: inputPrompts[i],
-        input: "text",
-        inputPlaceholder: "Enter here",
-        showCancelButton: true,
-      });
-      if (isDismissed) {
-        collectedInputs = [];
-        break;
-      }
-      collectedInputs.push(inputValue);
-    }
-
-    if (collectedInputs.length === inputPrompts.length) {
-      await runCode(collectedInputs.join("\n"));
-    }
-  };
-
-  const runCode = async (inputText) => {
-    if (!editorRef.current) return;
-
-    const lang = language;
-    const codeValue = editorRef.current.getValue();
+// Modified runCode to accept optional prompts to remove from output
+const runCode = useCallback(
+  async (inputText, promptsToRemove = []) => {
     setInput(inputText);
     setOutput("Running...");
 
     try {
-      let apiUrl = "";
-      let body = {};
-
-      if (lang === "c") {
-        apiUrl = "https://codexweb.netlify.app/.netlify/functions/enforce-c";
-        body = { code: codeValue, input: inputText };
-      } else if (lang === "python") {
-        apiUrl = "https://codexweb.netlify.app/.netlify/functions/enforce-python";
-        body = { code: codeValue, input: inputText };
-      } else if (lang === "java") {
-        apiUrl = "https://codexweb.netlify.app/.netlify/functions/enforce-java";
-        body = { code: codeValue, input: inputText };
-      } else if (lang === "javascript") {
-        try {
-          const func = new Function(inputText, codeValue);
-          const res = func(inputText);
-          setOutput(res ?? "Execution completed");
-          return;
-        } catch (err) {
-          setOutput("Error: " + err.message);
-          return;
-        }
-      } else {
-        setOutput("Language not supported for run");
-        return;
-      }
-
-      const resp = await fetch(apiUrl, {
+      const resp = await fetch("/api/runCode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          code,
+          input: inputText,
+          language,
+        }),
       });
-
-      if (!resp.ok) {
-        setOutput(`Error: ${resp.status} ${resp.statusText}`);
-        return;
-      }
 
       const json = await resp.json();
 
-      if (json.output) setOutput(json.output);
-      else setOutput(JSON.stringify(json));
+      if (resp.ok && json.output) {
+        // Clean output by removing prompt texts
+        let cleanedOutput = json.output;
+        promptsToRemove.forEach((promptText) => {
+          // Escape special regex chars in prompt text
+          const escapedPrompt = promptText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const promptRegex = new RegExp(escapedPrompt, "g");
+          cleanedOutput = cleanedOutput.replace(promptRegex, "");
+        });
+        cleanedOutput = cleanedOutput.trim();
+
+        setOutput(cleanedOutput);
+      } else {
+        setOutput("Error: " + (json.error || "Unknown error"));
+        await showError("Execution Error", json.error || "Unknown error");
+      }
     } catch (e) {
       setOutput("Error: " + e.message);
+      await showError("Execution Error", e.message);
     }
-  };
+  },
+  [code, language]
+);
+
+const runCodeInBrowser = useCallback(() => {
+  let output = "";
+  const originalConsoleLog = console.log;
+
+  try {
+    console.log = (...args) => {
+      output += args.join(" ") + "\n";
+    };
+
+    new Function(code)();
+
+    if (output.trim() === "") {
+      output = "Program ran successfully with no output.";
+    }
+  } catch (error) {
+    output = "Error: " + error.message;
+  } finally {
+    console.log = originalConsoleLog;
+  }
+
+  setOutput(output);
+}, [code]);
+
+
+
+  // Collect inputs from comments like "// input: prompt text"
+const collectInputsAndRun = useCallback(async () => {
+  if (!currentFile) {
+    await showInfo("No File Selected", "Please create or load a file before running code.");
+    return;
+  }
+
+  if (!code.trim()) {
+    await showInfo("Empty Code", "Please write some code before running.");
+    return;
+  }
+
+  const codeLines = code.split("\n");
+  const lang = language.toLowerCase();  // use language from context/state
+  const inputPrompts = [];
+  let lastPrompt = null;
+
+  if (lang === "javascript") {
+    await Swal.fire({
+  title: "JavaScript",
+  text: "Running JavaScript code in the browser console.",
+  toast: true,
+  position: "top-end",
+  timer: 1500,
+  showConfirmButton: false,
+  background: "#fff",
+  icon: "info"
+});
+
+    runCodeInBrowser(); // You handle this separately
+    return;
+  }
+
+  for (let i = 0; i < codeLines.length; i++) {
+    const line = codeLines[i].trim();
+
+    // C/C++
+// Detect printf lines — sets lastPrompt to prompt string inside printf
+  const printfMatch = line.match(/printf\s*\(\s*["'](.+?)["']\s*\)/);
+  if (printfMatch) lastPrompt = printfMatch[1];
+
+  // Detect scanf lines — always push a prompt (lastPrompt if exists, else generic)
+  const scanfMatch = line.match(/scanf\s*\(\s*["'].*?["']\s*,\s*&?.*?\)/);
+  if (scanfMatch) {
+    if (lastPrompt) {
+      inputPrompts.push(lastPrompt.trim());
+    } else {
+      inputPrompts.push(""); // empty prompt for generic input box
+    }
+    lastPrompt = null;
+  }
+
+
+    // Python
+    const inputMatchPython = line.match(/input\s*\(\s*["'](.+?)["']\s*\)/);
+    if (inputMatchPython) {
+      inputPrompts.push(inputMatchPython[1].trim());
+      lastPrompt = null;
+    }
+
+    // Java
+    const printMatch = line.match(/System\.out\.print(?:ln)?\s*\(\s*["'](.+?)["']\s*\)/);
+    if (printMatch) {
+      lastPrompt = printMatch[1];
+    }
+
+    const scannerMatch = line.match(/scanner\.next(?:Line|Int|Double|Float|Byte|Long|Short|Boolean)?\s*\(\s*\)/i);
+    if (scannerMatch && lastPrompt) {
+      inputPrompts.push(lastPrompt.trim());
+      lastPrompt = null;
+    }
+  }
+
+  if (inputPrompts.length > 0) {
+    const collectedInputs = [];
+
+    for (const promptText of inputPrompts) {
+      const { value, isDismissed } = await Swal.fire({
+        title: promptText,
+        input: "text",
+        inputPlaceholder: "Enter here",
+        showCancelButton: true,
+      });
+
+      if (isDismissed) return;
+
+      collectedInputs.push(value);
+    }
+
+    const combinedInput = collectedInputs.join("\n");
+    setInput(combinedInput);
+    await runCode(combinedInput, inputPrompts);  // Pass prompts to remove here
+  } else {
+    await runCode(input);
+  }
+}, [code, currentFile, input, language, runCode, runCodeInBrowser]);
+
+
+
+
 
   return (
-    <div className="flex flex-col min-h-screen p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-md font-semibold text-gray-800">{currentFile || "No File"}</h2>
-        <div className="flex items-center gap-3">
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            className="bg-white text-black px-2 py-1 rounded text-sm"
-          >
-            <option value="c">C</option>
-            <option value="python">Python</option>
-            <option value="java">Java</option>
-            <option value="javascript">JavaScript</option>
-            <option value="html">HTML</option>
-          </select>
-
-          <button
-            onClick={toggleTheme}
-            className="bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded text-sm text-white"
-          >
-            {editorTheme === "vs-dark" ? "🌞 Light" : "🌙 Dark"}
-          </button>
-
-          <button
-            onClick={createNewFile}
-            className="bg-blue-600 hover:bg-blue-700 px-3 py-1 rounded text-white text-sm"
-          >
-            + New File
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-hidden border rounded mb-4" style={{ minHeight: "400px" }}>
+    <div className="flex flex-col min-h-screen p-4 w-full max-w-full mx-0">
+      {/* Editor */}
+      <div
+        className="flex-1 overflow-hidden border rounded mb-4 w-full"
+        style={{ minHeight: "250px", maxHeight: "50vh" }}
+      >
         <MonacoEditor
           language={language}
           theme={editorTheme}
@@ -258,60 +268,102 @@ export default function Page() {
           onChange={onCodeChange}
           onMount={handleEditorDidMount}
           options={{ automaticLayout: true, minimap: { enabled: false } }}
-          height="400px"
+          height="100%"
+          width="100%"
         />
       </div>
 
-      <div className="mb-4 border rounded p-2 max-h-40 overflow-y-auto">
-        {Object.keys(files).length === 0 && <p className="text-gray-500 italic">No files yet</p>}
-        {Object.keys(files).map((file) => (
-          <div
-            key={file}
-            className={`flex items-center justify-between text-sm gap-1 mb-1 ${
-              file === currentFile ? "bg-gray-200" : ""
-            }`}
-          >
-            <button
-              title={file}
-              className="text-left px-2 py-1 flex-1 truncate hover:bg-gray-300"
-              onClick={() => loadFile(file)}
-            >
-              {file.length > 10 ? file.slice(0, 8) + "..." : file}
-            </button>
-            <button className="text-xs bg-blue-400 hover:bg-blue-500 px-1 py-0.5 rounded text-white" onClick={() => renameFile(file)}>
-              ✏
-            </button>
-            <button className="text-xs bg-red-500 hover:bg-red-600 px-1 py-0.5 rounded text-white" onClick={() => deleteFile(file)}>
-              🗑
-            </button>
-            <button className="text-xs bg-yellow-400 hover:bg-yellow-500 px-1 py-0.5 rounded" onClick={() => downloadFile(file)}>
-              ⬇
-            </button>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex flex-col md:flex-row gap-4 mb-4">
+      {/* Input and Output */}
+      <div className="md:flex-row my-4">
         <textarea
           placeholder="Input..."
-          className="w-full md:w-1/2 h-24 p-2 border rounded resize-none text-sm"
+          className=" hidden "
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
+        <h2 className="text-lg font-semibold truncate max-w-full" title="Output">
+          Output
+        </h2>
+        
         <textarea
-          placeholder="Output..."
+          key={editorTheme} // to re-render when theme changes
           readOnly
-          className="w-full h-24 p-2 border rounded bg-gray-200 resize-none text-sm"
+          className={`w-full h-28 p-2 border rounded mt-4 resize-none text-sm placeholder-gray-400 ${
+            editorTheme === "vs-dark"
+              ? "bg-gray-800 text-white border-gray-700"
+              : "bg-gray-100 text-black border-gray-300"
+          }`}
           value={output}
+          placeholder="Output..."
         />
       </div>
 
+      {/* Run Button */}
       <button
         onClick={collectInputsAndRun}
-        className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded w-max text-sm"
+        className="bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded w-full md:w-max text-sm"
+        type="button"
+        disabled={!code || code.trim() === ""}
+        title={code && code.trim() !== "" ? "Run Code" : "Write code first"}
       >
         ▶ Run Code
       </button>
+            <footer className="w-full bg-black text-green-400 py-6 px-4 mt-10">
+      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
+
+        {/* Left */}
+        <div className="text-center md:text-left text-sm">
+          <p>
+            © {new Date().getFullYear()} <span className="font-bold">CodeCraft</span>. All rights reserved.
+          </p>
+        </div>
+
+        {/* Center */}
+        <div className="text-center text-sm">
+          <p>
+            Made with <span className="text-red-400">❤️</span> by{" "}
+            <span className="font-semibold underline underline-offset-2 decoration-green-500">Shiva</span>
+          </p>
+        </div>
+
+        {/* Right (Custom SVG Socials — optional) */}
+        <div className="flex gap-4">
+          {/* GitHub Icon */}
+          <a
+            href="https://github.com/Shiva-Singh09"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub"
+            className="hover:text-white transition"
+          >
+            <svg
+              fill="currentColor"
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+            >
+              <path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.8 10.9.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.2-1.2-1.6-1.2-1.6-1-.7.1-.7.1-.7 1.1.1 1.6 1.1 1.6 1.1 1 .1.9.5 2.1.9.5-.7 1.2-1.1 1.9-1.4-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.6-1.6.1-3.3 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 6 0c2.2-1.5 3.3-1.2 3.3-1.2.7 1.7.2 3 .1 3.3.8.9 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.5 5.8.9.8 1.3 1.7 1.3 2.9v4.2c0 .3.2.7.8.6a11.5 11.5 0 0 0 7.8-10.9C23.5 5.7 18.3.5 12 .5z" />
+            </svg>
+          </a>
+
+          {/* LinkedIn Icon */}
+          <a
+            href="https://linkedin.com/in/shivasingh09114"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="LinkedIn"
+            className="hover:text-white transition"
+          >
+            <svg
+              fill="currentColor"
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+            >
+              <path d="M4.98 3.5C4.98 4.9 3.9 6 2.5 6S0 4.9 0 3.5 1.1 1 2.5 1s2.48 1.1 2.48 2.5zM0 8h5v16H0V8zm7.5 0h4.8v2.2h.1c.7-1.3 2.5-2.7 5.1-2.7 5.4 0 6.4 3.5 6.4 8v8.5h-5V16c0-2.3-.1-5.2-3.2-5.2-3.2 0-3.7 2.5-3.7 5v8H7.5V8z" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </footer>
     </div>
   );
 }
